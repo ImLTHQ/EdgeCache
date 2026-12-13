@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>参考背景</title>
+<style>
+  html, body, canvas { width:100%; height:100%; margin:0; display:block; }
+  body { overflow:hidden; background:#02040d; }
+</style>
+</head>
+<body>
+<canvas id="space" aria-label="Animated nebula background"></canvas>
+<script>
+(() => {
+  'use strict';
+  const preset1 = { speed: 3, gamma: 0.8, hue: -20 };
+  const canvas = document.getElementById('space');
+  const gl = canvas.getContext('webgl', { alpha: false });
+  if (!gl) {
+    document.body.textContent = 'This page requires WebGL support.';
+    return;
+  }
+
+  const vertexSource = `
+    attribute vec2 a_position;
+    void main() { gl_Position = vec4(a_position, 0.0, 1.0); }
+  `;
+
+  const fragmentSource = `
+    precision highp float;
+    uniform vec2 u_resolution;
+    uniform float u_time;
+    uniform float u_gamma;
+    uniform float u_hue;
+
+    vec3 rgbToHsv(vec3 c) {
+      vec4 k = vec4(0.0, -1.0 / 3.0, 2.0 / 3.0, -1.0);
+      vec4 p = mix(vec4(c.bg, k.wz), vec4(c.gb, k.xy), step(c.b, c.g));
+      vec4 q = mix(vec4(p.xyw, c.r), vec4(c.r, p.yzx), step(p.x, c.r));
+      float d = q.x - min(q.w, q.y);
+      float e = 1.0e-10;
+      return vec3(abs(q.z + (q.w - q.y) / (6.0 * d + e)), d / (q.x + e), q.x);
+    }
+
+    vec3 hsvToRgb(vec3 c) {
+      vec3 p = abs(fract(c.xxx + vec3(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0);
+      return c.z * mix(vec3(1.0), clamp(p - 1.0, 0.0, 1.0), c.y);
+    }
+
+    float hash21(vec2 p) {
+      p = fract(p * vec2(123.34, 456.21));
+      p += dot(p, p + 45.32);
+      return fract(p.x * p.y);
+    }
+
+    float noise(vec2 p) {
+      vec2 i = floor(p);
+      vec2 f = fract(p);
+      f = f*f*(3.0-2.0*f);
+      float a = hash21(i);
+      float b = hash21(i + vec2(1.0,0.0));
+      float c = hash21(i + vec2(0.0,1.0));
+      float d = hash21(i + vec2(1.0,1.0));
+      return mix(mix(a,b,f.x), mix(c,d,f.x), f.y);
+    }
+
+    float fbm(vec2 p) {
+      float v = 0.0;
+      float a = 0.5;
+      mat2 m = mat2(1.62, 1.18, -1.18, 1.62);
+      for (int i=0; i<5; i++) {
+        v += a * noise(p);
+        p = m * p + vec2(13.7, 7.3);
+        a *= 0.51;
+      }
+      return v;
+    }
+
+    float ridged(vec2 p) {
+      float v = 0.0;
+      float a = 0.58;
+      for (int i=0; i<4; i++) {
+        float n = noise(p);
+        n = 1.0 - abs(2.0*n - 1.0);
+        v += n*n*a;
+        p = mat2(1.7,1.1,-1.1,1.7)*p + 19.1;
+        a *= 0.52;
+      }
+      return v;
+    }
+
+    void main() {
+      vec2 uv = gl_FragCoord.xy / u_resolution.xy;
+      float aspect = u_resolution.x / u_resolution.y;
+      vec2 p = (uv - 0.5) * vec2(aspect, 1.0);
+      float t = u_time;
+
+      // Slow camera drift keeps the scene alive without moving the whole sky noticeably.
+      vec2 drift = vec2(sin(t*0.018)*0.012, cos(t*0.014)*0.009);
+      p += drift;
+
+      vec3 col = vec3(0.0045,0.008,0.021);
+      float vignette = smoothstep(1.32,0.18,length(p*vec2(0.73,1.0)));
+      col *= 0.68 + 0.32*vignette;
+
+      // A broad diagonal nebula ribbon, with several layers of warped turbulent gas.
+      vec2 axis = normalize(vec2(0.88,0.48));
+      vec2 normal = vec2(-axis.y,axis.x);
+      float along = dot(p,axis);
+      float across = dot(p,normal);
+      vec2 q = vec2(along, across);
+      float t1 = fbm(q*2.05 + vec2(t*0.009,-t*0.006));
+      float t2 = fbm(q*4.3 + vec2(-t*0.006,t*0.008) + t1*1.3);
+      vec2 warp = vec2((t1-0.48)*0.46 + (t2-0.5)*0.17,
+                       (t2-0.48)*0.31 + sin(along*1.8+t*0.018)*0.045);
+      vec2 npos = q + warp;
+      float broad = exp(-pow((npos.y - 0.025*sin(npos.x*1.25))*2.15,2.0));
+      float cloudA = fbm(npos*vec2(2.1,5.4) + vec2(2.3,8.1));
+      float cloudB = fbm(npos*vec2(4.5,10.5) - vec2(8.0,3.0));
+      float cloudC = ridged(npos*vec2(7.5,15.0) + vec2(-3.0,5.0));
+      float wisps = smoothstep(0.32,0.76,cloudA*0.66 + cloudB*0.34);
+      float density = broad * (0.16 + 0.84*wisps) * smoothstep(0.24,0.76,cloudA*0.62+cloudC*0.30);
+      float filaments = broad * smoothstep(0.48,0.83,cloudC*0.82+cloudB*0.18) * 0.42;
+      float innerGlow = exp(-pow((npos.y+0.015)*4.1,2.0)) * (0.3+0.7*cloudA);
+
+      // Colour temperature shifts from cold ionized blue to violet and warm rose.
+      float hue = smoothstep(-0.95,1.05,along + 0.16*(cloudB-0.5));
+      vec3 cyan = vec3(0.035,0.34,0.92);
+      vec3 blue = vec3(0.12,0.22,0.88);
+      vec3 violet = vec3(0.39,0.12,0.78);
+      vec3 magenta = vec3(0.72,0.12,0.58);
+      vec3 warm = vec3(1.0,0.43,0.24);
+      vec3 nebColor = mix(cyan,blue,smoothstep(0.0,0.32,hue));
+      nebColor = mix(nebColor,violet,smoothstep(0.18,0.62,hue));
+      nebColor = mix(nebColor,magenta,smoothstep(0.52,0.88,hue));
+      nebColor = mix(nebColor,warm,smoothstep(0.82,1.0,hue)*0.72);
+      float pockets = smoothstep(0.22,0.70,cloudA*0.72+cloudB*0.28);
+      col += nebColor * density * (0.38 + 0.72*pockets);
+      col += nebColor * innerGlow * broad * 0.15;
+      col += mix(vec3(0.05,0.30,0.75),vec3(0.45,0.13,0.70),hue) * filaments * 0.45;
+
+      // Deep dark molecular dust lanes cut into the brighter gas.
+      float dustNoise = fbm(npos*vec2(3.6,9.0) + vec2(17.0,-4.0));
+      float dust = smoothstep(0.47,0.79,dustNoise) * broad * smoothstep(0.15,0.8,cloudB);
+      col *= 1.0 - dust*0.46;
+
+      // Diffuse luminous gas knots add depth to the nebula, without discrete objects.
+      vec2 knot1 = vec2(-0.36,-0.08);
+      vec2 knot2 = vec2(0.26,0.11);
+      float k1 = exp(-dot(p-knot1,p-knot1)/0.040) * smoothstep(0.35,0.78,cloudA);
+      float k2 = exp(-dot(p-knot2,p-knot2)/0.026) * smoothstep(0.35,0.76,cloudB);
+      col += vec3(0.03,0.24,0.75)*k1*0.19;
+      col += vec3(0.95,0.22,0.34)*k2*0.12;
+
+      // Subtle chromatic haze and a restrained cinematic black level.
+      float haze = fbm(p*vec2(2.5,2.1)+vec2(5.0,12.0));
+      col += vec3(0.012,0.018,0.055)*haze;
+      col = pow(max(col,0.0),vec3(0.91));
+      col = min(col,vec3(1.35));
+      vec3 hsv = rgbToHsv(col);
+      hsv.x = fract(hsv.x + u_hue / 360.0);
+      col = hsvToRgb(hsv);
+      col = pow(max(col,0.0),vec3(exp2(-u_gamma)));
+      col = clamp(col,0.0,1.0);
+      gl_FragColor = vec4(col,1.0);
+    }
+  `;
+
+  try {
+    function compile(type, source) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+        throw new Error(gl.getShaderInfoLog(shader) || 'Shader compilation failed');
+      }
+      return shader;
+    }
+
+    const program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vertexSource));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fragmentSource));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      throw new Error(gl.getProgramInfoLog(program) || 'Shader linking failed');
+    }
+    gl.useProgram(program);
+
+    const buffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+    const position = gl.getAttribLocation(program, 'a_position');
+    gl.enableVertexAttribArray(position);
+    gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+
+    const resolution = gl.getUniformLocation(program, 'u_resolution');
+    const time = gl.getUniformLocation(program, 'u_time');
+    gl.uniform1f(gl.getUniformLocation(program, 'u_gamma'), preset1.gamma);
+    gl.uniform1f(gl.getUniformLocation(program, 'u_hue'), preset1.hue);
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.round(innerWidth * dpr);
+      canvas.height = Math.round(innerHeight * dpr);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform2f(resolution, canvas.width, canvas.height);
+    }
+    window.addEventListener('resize', resize);
+    resize();
+
+    let lastFrame = 0;
+    function frame(now) {
+      requestAnimationFrame(frame);
+      if (now - lastFrame < 15) return;
+      lastFrame = now;
+      gl.uniform1f(time, now * 0.001 * preset1.speed);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    requestAnimationFrame(frame);
+  } catch (error) {
+    console.error(error);
+    document.body.textContent = `Shader initialization failed: ${error.message}`;
+  }
+})();
+</script>
+</body>
+</html>
